@@ -156,6 +156,11 @@
   .dial .gear.on.park    { fill: var(--off); }
   .dial .gear.on.reverse { fill: var(--reverse); }
   .dial .gear.on.drive   { fill: var(--accent); }
+  /* A gear being changed to on the move blinks until the car has switched. */
+  .dial .gear.pending { opacity: 1; animation: blink 0.8s steps(1) infinite; }
+  .dial .gear.pending.reverse { fill: var(--reverse); }
+  .dial .gear.pending.drive   { fill: var(--accent); }
+  @media (prefers-reduced-motion: reduce) { .dial .gear.pending { animation: none; } }
   .dial .needle { stroke: var(--accent); stroke-width: 3.5; stroke-linecap: round;
                   transform-box: view-box; transform-origin: 100px 100px;
                   transition: transform .12s linear, opacity .2s; }
@@ -705,9 +710,21 @@
     setNeedle(speedDial.actual, known(d.speed_ms) ? speedDeg(d.speed_ms) : null);
     setNeedle(speedDial.target, m ? speedDeg(m.target_speed_ms) : null);
     speedDial.readout.textContent = known(d.speed_ms) ? `${Math.round(Math.abs(d.speed_ms) * 100)} cm/s` : "—";
-    gears.drive.classList.toggle("on", known(d.vel) && d.vel >= MOVING_VEL);
-    gears.reverse.classList.toggle("on", known(d.vel) && d.vel <= -MOVING_VEL);
-    gears.park.classList.toggle("on", known(d.vel) && Math.abs(d.vel) < MOVING_VEL);
+    // Under manual control the lit letter is the selected gear, as in a car,
+    // or P after STOP (until a gear is picked or ↑ moves off); otherwise P
+    // when stopped, or D / R by how a mission is moving the car.
+    const gearOf = (g) => (g === "R" ? "reverse" : "drive");
+    let lit = null, pending = null;
+    if (m && m.gear) {
+      lit = m.parked ? "park" : gearOf(m.gear);
+      pending = m.gear_pending ? gearOf(m.gear_pending) : null;
+    } else if (known(d.vel)) {
+      lit = d.vel >= MOVING_VEL ? "drive" : d.vel <= -MOVING_VEL ? "reverse" : "park";
+    }
+    for (const g of ["park", "reverse", "drive"]) {
+      gears[g].classList.toggle("on", lit === g);
+      gears[g].classList.toggle("pending", pending === g);
+    }
     $("drive-sub").textContent = known(d.current_a)
       ? `drive ${d.current_a.toFixed(2)} A · ${known(d.power_w) ? d.power_w.toFixed(1) : "—"} W` : "—";
 
