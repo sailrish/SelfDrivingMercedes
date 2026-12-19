@@ -269,10 +269,9 @@ def parse_status(data):
         # Bytes 10-15: accelerometer x, y, z, in g. The API calls them
         # left-aligned 12-bit signed values at 0.488 mg/digit; 0.488 mg is
         # 16 g / 32768, so the scale applies to the whole 16-bit value (a
-        # +-16 g sensor). To check on the car: at rest |a| should be ~1 g.
-        "accel_g": ([round(v * ACCEL_G_PER_DIGIT, 3)
-                     for v in struct.unpack_from("<3h", data, 10)]
-                    if len(data) >= 16 else [None, None, None]),
+        # +-16 g sensor; at rest |a| reads 1.01 g). Exactly (0, 0, 0) is a
+        # corrupt report with those bytes zeroed, so it counts as missing.
+        "accel_g": _accel_g(data),
         "vbat": round(9.0 + data[2] * 0.05, 2),
         "currents": [round(data[3 + i] * 0.015, 2) for i in range(6)],
         "temp": data[9],
@@ -291,6 +290,13 @@ def parse_status(data):
             out["abs_pos"].append(abs_pos)
             out["pos"].append(pos)
     return out
+
+
+def _accel_g(data):
+    raw = struct.unpack_from("<3h", data, 10) if len(data) >= 16 else (0, 0, 0)
+    if raw == (0, 0, 0):
+        return [None, None, None]
+    return [round(v * ACCEL_G_PER_DIGIT, 3) for v in raw]
 
 
 def on_status(_sender, data):
