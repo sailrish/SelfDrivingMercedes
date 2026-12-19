@@ -11,3 +11,6 @@ venv/
 
 # Driving sessions recorded on the Pi (recorder.py)
 data/
+
+# Vendor documents kept for reference, not redistributed
+BuWizz_*.pdf
