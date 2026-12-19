@@ -95,14 +95,17 @@ class ManualDriver:
     """Remote-control driving on one BuWizz connection. Call run() as a task
     (holding the server's car lock), change the targets with the command
     methods, and end it with request_stop(). If given, `on_stall(pwm, vel)` is
-    called when the drive stalls, and `on_safety_stop(reason, speed)` when a
-    safety stop drops the speed from `speed` to 0."""
+    called when the drive stalls, `on_safety_stop(reason, speed)` when a
+    safety stop drops the speed from `speed` to 0, and `on_tick(driver, pwm,
+    target, brake)` after each tick's packet is sent (the session recorder)."""
 
-    def __init__(self, client, char, on_safety_stop=None, on_stall=None):
+    def __init__(self, client, char, on_safety_stop=None, on_stall=None,
+                 on_tick=None):
         self.client = client
         self.char = char
         self.on_safety_stop = on_safety_stop
         self.on_stall = on_stall
+        self.on_tick = on_tick
         self._stall = car_control.StallDetector()
         self.speed = 0                 # -SPEED_LEVELS .. +SPEED_LEVELS
         self.steer = 0                 # -STEER_LEVELS .. +STEER_LEVELS
@@ -161,10 +164,12 @@ class ManualDriver:
                 started = time.monotonic()
                 async with self._link:
                     self._safety_stops()
-                    await send(self.client, self.char, motor_ext_packet({
-                        DRIVE_PORT: speed_pwm(self.speed),
-                        STEER_PORT: int(steer_target(steer_frac(self.steer)))},
-                        brake=DRIVE_BRAKE if self.speed == 0 else 0))
+                    pwm = speed_pwm(self.speed)
+                    target = int(steer_target(steer_frac(self.steer)))
+                    brake = DRIVE_BRAKE if self.speed == 0 else 0
+                    await send(self.client, self.char, motor_ext_packet(
+                        {DRIVE_PORT: pwm, STEER_PORT: target}, brake=brake))
+                    self._tick(pwm, target, brake)
                     now = time.time()
                     if now - last_feed > WATCHDOG_FEED:
                         await feed_watchdog(self.client, self.char)
@@ -191,6 +196,16 @@ class ManualDriver:
             self._stop.set()
             await car_control.stop_and_straighten(self.client, self.char)
             print("Manual control released.")
+
+    def _tick(self, pwm, target, brake):
+        """Hand the tick to on_tick; a failure there never stops the driving."""
+        if self.on_tick is None:
+            return
+        try:
+            self.on_tick(self, pwm, target, brake)
+        except Exception as e:
+            print(f"  [!] on_tick failed, no longer called: {e!r}")
+            self.on_tick = None
 
     def _safety_stops(self):
         if self.speed != 0 and time.time() - self.last_heard > DEADMAN_S:
