@@ -158,6 +158,12 @@ latest_status = {}
 status_filter = {"offset": None, "drops": 0, "unreported": 0, "logged": 0.0}
 # When (time.monotonic()) the latest status report was kept, or None.
 status_stats = {"kept_at": None}
+# The battery as the brick reports it (status flags), once a change has held
+# for BATTERY_STABLE_REPORTS reports, so a corrupt report can't flash "empty".
+BATTERY_LEVELS = ("empty", "low", "medium", "full")
+BATTERY_STABLE_REPORTS = 10     # 0.5 s at 20 reports a second
+battery = {"level": None, "charging": None, "usb": None, "pending": None, "count": 0}
+ACCEL_G_PER_DIGIT = 0.000488    # accelerometer scale, g per 16-bit digit
 # The drive PWM most recently sent to the brick, whoever sent it (see send()).
 drive_command = {"pwm": 0}
 disconnect_info = {"reason": None}
@@ -255,6 +261,18 @@ def parse_status(data):
     flags = data[1]
     out = {
         "error": bool(flags & 0x01),
+        # Flags bits 3-4: 0 empty (motors disabled), 1 low, 2 medium, 3 full.
+        "battery_level": (flags >> 3) & 0x03,
+        "charging": bool(flags & 0x20),
+        "usb": bool(flags & 0x40),
+        "charge_ma": data[21] if len(data) > 21 else None,
+        # Bytes 10-15: accelerometer x, y, z, in g. The API calls them
+        # left-aligned 12-bit signed values at 0.488 mg/digit; 0.488 mg is
+        # 16 g / 32768, so the scale applies to the whole 16-bit value (a
+        # +-16 g sensor). To check on the car: at rest |a| should be ~1 g.
+        "accel_g": ([round(v * ACCEL_G_PER_DIGIT, 3)
+                     for v in struct.unpack_from("<3h", data, 10)]
+                    if len(data) >= 16 else [None, None, None]),
         "vbat": round(9.0 + data[2] * 0.05, 2),
         "currents": [round(data[3 + i] * 0.015, 2) for i in range(6)],
         "temp": data[9],
@@ -286,6 +304,7 @@ def on_status(_sender, data):
         f["drops"] = 0
         latest_status.update(s)
         status_stats["kept_at"] = time.monotonic()
+        _battery_update(s)
         if f["offset"] is None:
             f["offset"] = _abs_offset(s)
     else:
@@ -297,6 +316,38 @@ def on_status(_sender, data):
             print(f"  [!] dropped {f['unreported']} corrupt status report(s) "
                   f"(latest: steering pos={pos} deg, was {steer_pos()} deg)")
             f.update(unreported=0, logged=now)
+
+
+def _battery_update(s):
+    """Take the battery level, charging and USB bits from a kept report: the
+    first report sets them, later changes count once they've held for
+    BATTERY_STABLE_REPORTS reports in a row. Logs each change."""
+    new = (s["battery_level"], s["charging"], s["usb"])
+    current = (battery["level"], battery["charging"], battery["usb"])
+    if new == current:
+        battery.update(pending=None, count=0)
+        return
+    if new != battery["pending"]:
+        battery.update(pending=new, count=0)
+    battery["count"] += 1
+    if current[0] is None or battery["count"] >= BATTERY_STABLE_REPORTS:
+        battery.update(level=new[0], charging=new[1], usb=new[2], pending=None, count=0)
+        print(f"  battery: {battery_summary()}")
+
+
+def battery_summary():
+    """The battery in words: "medium, 11.85 V, USB, charging 120 mA"."""
+    if battery["level"] is None:
+        return "unknown"
+    parts = [BATTERY_LEVELS[battery["level"]]]
+    if latest_status.get("vbat") is not None:
+        parts.append(f"{latest_status['vbat']:.2f} V")
+    if battery["usb"]:
+        parts.append("USB")
+    if battery["charging"]:
+        ma = latest_status.get("charge_ma")
+        parts.append("charging" + ("" if ma is None else f" {ma} mA"))
+    return ", ".join(parts)
 
 
 def _abs_offset(s):
@@ -878,6 +929,7 @@ async def connect():
     # Clear state left over from a previous connection in this process.
     latest_status.clear()
     status_stats["kept_at"] = None
+    battery.update(level=None, charging=None, usb=None, pending=None, count=0)
     status_filter.update(offset=None, drops=0, unreported=0)
     drive_command["pwm"] = 0
     disconnect_info["reason"] = None

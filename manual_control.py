@@ -288,7 +288,17 @@ def telemetry(connected):
             "current_a": steer_a,
             "trim_deg": car_control.steer_trim(),    # straight ahead vs. midpoint
         },
-        "battery": {"vbat": vbat, "temp_c": s.get("temp"), "error": s.get("error")},
+        "battery": {
+            "vbat": vbat, "temp_c": s.get("temp"), "error": s.get("error"),
+            # From the status flags: "empty" (motors disabled) / "low" /
+            # "medium" / "full", USB cable in, charging, and charge current.
+            "level": (car_control.BATTERY_LEVELS[car_control.battery["level"]]
+                      if connected and car_control.battery["level"] is not None else None),
+            "usb": car_control.battery["usb"] if connected else None,
+            "charging": car_control.battery["charging"] if connected else None,
+            "charge_ma": s.get("charge_ma"),
+        },
+        "accel_g": s.get("accel_g"),               # brick's accelerometer x, y, z
         "sensor": {
             "present": car_control.distance_sensor is not None,
             "mm": mm,

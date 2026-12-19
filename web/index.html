@@ -170,6 +170,10 @@
   @keyframes blink { 50% { opacity: .25; } }
   @media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
   #r-status.on { color: var(--off); font-weight: 600; }
+  .bars { display: inline-flex; gap: 2px; margin-right: 6px; vertical-align: -1px; }
+  .bars i { width: 6px; height: 11px; border-radius: 1px; background: var(--seg); }
+  .bars i.on { background: var(--ok); }
+  .alert .bars i.on { background: var(--off); }
   #msg { font-size: 13px; min-height: 18px; color: var(--muted); }
   #msg.error { color: var(--off); }
   .hint { font-size: 12px; color: var(--muted); }
@@ -290,7 +294,9 @@
 
   <section class="tele">
     <div class="panel"><h2>Battery</h2><dl>
+      <dt>Level</dt><dd id="t-level">—</dd>
       <dt>Voltage</dt><dd id="t-vbat">—</dd>
+      <dt>Charging</dt><dd id="t-charge">—</dd>
       <dt>Temp</dt><dd id="t-temp">—</dd>
       <dt>Brick error</dt><dd id="t-err">—</dd>
     </dl></div>
@@ -715,6 +721,19 @@
     $("t-temp").textContent = fmt(b.temp_c, "°C", 0);
     $("t-err").textContent = b.error === null || b.error === undefined ? "—" : (b.error ? "YES" : "no");
     $("t-err").classList.toggle("alert", !!b.error);
+    // Level from the brick's flags, drawn as a 3-bar gauge plus the word.
+    const LEVEL_BARS = { empty: 0, low: 1, medium: 2, full: 3 };
+    if (known(b.level)) {
+      const n = LEVEL_BARS[b.level];
+      const bars = [0, 1, 2].map((i) => `<i${i < n ? ' class="on"' : ""}></i>`).join("");
+      $("t-level").innerHTML = `<span class="bars" aria-hidden="true">${bars}</span>${b.level}`;
+    } else {
+      $("t-level").textContent = "—";
+    }
+    $("t-level").classList.toggle("alert", b.level === "low" || b.level === "empty");
+    $("t-charge").textContent = !known(b.usb) ? "—"
+      : b.charging ? `yes${known(b.charge_ma) ? `, ${b.charge_ma} mA` : ""}`
+      : b.usb ? "no (USB in, full)" : "no";
     $("t-mm").textContent = !s ? "—" : !se.present ? "no sensor" : fmt(se.mm, "mm", 0);
     $("t-mm").classList.toggle("alert", !!se.blocked);
     $("t-trigger").textContent = s ? `≤ ${se.trigger_mm} mm` : "—";

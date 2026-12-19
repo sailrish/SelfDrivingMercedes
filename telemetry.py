@@ -11,7 +11,9 @@ which kind of event a line is:
              (and current) and the steering angle whenever either changes,
              the front distance while the car is moving, STALL when drive
              power is on but the motor isn't turning, and SAFETY_STOP when the
-             car stops itself under manual control (see manual_control.py)
+             car stops itself under manual control (see manual_control.py),
+             and BATTERY when the brick's battery level, USB or charging
+             state changes
 
     2026-11-08 16:02:11.123  CONTROL  FORWARD_LEFT  speed +1 -> +2, steer 0 -> -1
     2026-11-08 16:02:11.180  STATUS   SPEED         vel +28 (moving), drive 0.84 A
@@ -19,6 +21,7 @@ which kind of event a line is:
     2026-11-08 16:02:11.380  STATUS   DISTANCE      412 mm
     2026-11-08 16:02:13.020  STATUS   SAFETY_STOP   front sensor 231 mm; speed +2 -> 0
     2026-11-08 16:02:20.410  STATUS   STALL         pwm +92 but vel 0 for 0.4 s; drive 2.31 A
+    2026-11-08 16:40:02.050  STATUS   BATTERY       low, 11.05 V
 """
 
 import asyncio
@@ -77,13 +80,13 @@ class Telemetry:
         mean something (connected, homed and not homing). STALL events are only
         looked for while `watch_stalls()` -- the manual driver watches for
         stalls itself, as it also stops the car."""
-        last_vel = last_steer = None
+        last_vel = last_steer = last_battery = None
         last_distance = 0.0
         stall = car_control.StallDetector()
         while True:
             await asyncio.sleep(1 / SAMPLE_HZ)
             if not active():
-                last_vel = last_steer = None       # report afresh when back
+                last_vel = last_steer = last_battery = None   # report afresh when back
                 continue
             vel = _port("vel", DRIVE_PORT)
             pos = _port("pos", STEER_PORT)
@@ -106,6 +109,12 @@ class Telemetry:
                                     or abs(pos - last_steer) >= STEER_STEP):
                 self.status("STEERING", _steer_detail(pos))
                 last_steer = pos
+
+            b = car_control.battery
+            state = (b["level"], b["usb"], b["charging"])
+            if b["level"] is not None and state != last_battery:
+                self.status("BATTERY", car_control.battery_summary())
+                last_battery = state
 
             now = time.monotonic()
             if moving and now - last_distance >= DISTANCE_PERIOD:

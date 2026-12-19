@@ -19,6 +19,10 @@ Columns (units are in the names; a blank cell means "not known"):
     steer_deg         steering motor angle from straight ahead (+ = right)
     steer_frac        that angle as a fraction of the side's lock (-1 .. +1)
     vbat              battery voltage (V)
+    battery_level     the brick's battery level: 0 empty (motors disabled),
+                      1 low, 2 medium, 3 full
+    accel_x_g, accel_y_g, accel_z_g
+                      the brick's accelerometer (g), in the brick's own axes
     status_age_ms     how old the brick's latest status report is
     speed_level       commanded speed level (-6 .. +6)
     steer_level       commanded steering level (-2 .. +2)
@@ -49,7 +53,8 @@ DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 FILE_RE = re.compile(r"^drive_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(_\d+)?\.csv$")
 
 COLUMNS = ("timestamp", "t_s", "sensor_mm", "sensor_new", "vel", "speed_ms",
-           "drive_a", "steer_deg", "steer_frac", "vbat", "status_age_ms",
+           "drive_a", "steer_deg", "steer_frac", "vbat", "battery_level",
+           "accel_x_g", "accel_y_g", "accel_z_g", "status_age_ms",
            "speed_level", "steer_level", "drive_pwm", "steer_target_deg",
            "brake", "stop_mm", "event", "note")
 
@@ -138,6 +143,7 @@ class Recorder:
             lock = cal["lock_right"] if pos >= center else cal["lock_left"]
             frac = (pos - center) / lock if lock else None
         kept = car_control.status_stats["kept_at"]
+        accel = car_control.latest_status.get("accel_g") or [None] * 3
         stamp = (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now_wall))
                  + f".{int(now_wall % 1 * 1000):03d}")
         values = {
@@ -151,6 +157,8 @@ class Recorder:
             "steer_deg": None if pos is None else round(pos - center),
             "steer_frac": None if frac is None else round(frac, 3),
             "vbat": car_control.latest_status.get("vbat"),
+            "battery_level": car_control.battery["level"],
+            "accel_x_g": accel[0], "accel_y_g": accel[1], "accel_z_g": accel[2],
             "status_age_ms": None if kept is None else round((now - kept) * 1000),
             "speed_level": driver.speed,
             "steer_level": driver.steer,
@@ -166,7 +174,8 @@ class Recorder:
             values["sensor_new"], _cell(vel), _cell(values["speed_ms"], 2),
             _cell(values["drive_a"], 2), _cell(values["steer_deg"]),
             _cell(values["steer_frac"], 3), _cell(values["vbat"], 2),
-            _cell(values["status_age_ms"]), driver.speed, driver.steer, pwm,
+            _cell(values["battery_level"]), _cell(accel[0], 3), _cell(accel[1], 3),
+            _cell(accel[2], 3), _cell(values["status_age_ms"]), driver.speed, driver.steer, pwm,
             f"{values['steer_target_deg']:.1f}", values["brake"],
             values["stop_mm"], values["event"], values["note"]])
         self.rows += 1
