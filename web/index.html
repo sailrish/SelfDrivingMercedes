@@ -161,11 +161,18 @@
                   transition: transform .12s linear, opacity .2s; }
   .dial .needle.target { stroke: var(--muted); stroke-width: 6; opacity: .35; }
   .dial .hub { fill: var(--text); }
+  /* The front sensor, on the Speed panel just above the dial. */
+  .front { display: flex; align-items: baseline; justify-content: center; flex-wrap: wrap;
+           gap: 4px 12px; margin: 0 0 4px; font-size: 13px; color: var(--muted);
+           font-variant-numeric: tabular-nums; }
+  .front b { color: var(--text); font-size: 18px; }
+  .front .ok { color: var(--ok); }
+  .front .alert, .front b.alert { color: var(--off); font-weight: 700; }
   .dial .sub { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums;
                margin-top: 2px; }
   .tele {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
   }
   .tele .panel { padding: 10px 12px; }
@@ -238,10 +245,9 @@
   @media (max-width: 760px) {
     .control { grid-template-columns: 1fr; justify-items: center; }
     .side { width: 100%; }
-    .tele { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .tele .rec { grid-column: 1 / -1; }
   }
   @media (max-width: 480px) {
+    .tele { grid-template-columns: 1fr; }
     .dataview .opt { display: none; }
     .dials { grid-template-columns: 1fr; }
     .dial svg { max-width: 240px; }
@@ -300,6 +306,11 @@
        the controls ask for (manual control only). -->
   <section class="dials">
     <div class="panel dial"><h2>Speed</h2>
+      <div class="front" aria-live="polite">
+        <span>Front <b id="t-mm">—</b></span>
+        <span id="t-trigger">—</span>
+        <span id="t-sensor">—</span>
+      </div>
       <svg id="speed-dial" viewBox="-14 -14 228 192" role="img" aria-label="Speed"></svg>
       <div class="sub" id="drive-sub">—</div>
     </div>
@@ -316,11 +327,6 @@
       <dt>Charging</dt><dd id="t-charge">—</dd>
       <dt>Temp</dt><dd id="t-temp">—</dd>
       <dt>Brick error</dt><dd id="t-err">—</dd>
-    </dl></div>
-    <div class="panel"><h2>Front sensor</h2><dl>
-      <dt>Status</dt><dd id="t-sensor">—</dd>
-      <dt>Distance</dt><dd id="t-mm">—</dd>
-      <dt>Stops at</dt><dd id="t-trigger">—</dd>
     </dl></div>
     <div class="panel rec"><h2>Recording</h2><dl>
       <dt>Status</dt><dd id="r-status">—</dd>
@@ -777,12 +783,15 @@
     $("t-charge").textContent = !known(b.usb) ? "—"
       : b.charging ? `yes${known(b.charge_ma) ? `, ${b.charge_ma} mA` : ""}`
       : b.usb ? "no (USB in, full)" : "no";
-    $("t-sensor").textContent = !s ? "—"
-      : se.ok === false ? `DOWN (${se.down_reason}) — driving blocked` : "ok";
-    $("t-sensor").classList.toggle("alert", !!s && se.ok === false);
-    $("t-mm").textContent = !s ? "—" : !se.present ? "no sensor" : fmt(se.mm, "mm", 0);
-    $("t-mm").classList.toggle("alert", !!se.blocked);
-    $("t-trigger").textContent = s ? `≤ ${se.trigger_mm} mm` : "—";
+    const down = !!s && se.ok === false;
+    $("t-sensor").textContent = !s ? "" : down
+      ? `sensor DOWN (${se.down_reason}) — driving blocked` : "sensor ok";
+    $("t-sensor").className = !s ? "" : down ? "alert" : "ok";
+    // 8190+ is the VL53L0X's "nothing in range" (beyond about 2 m).
+    $("t-mm").textContent = !s ? "—" : !se.present ? "no sensor"
+      : known(se.mm) && se.mm >= OUT_OF_RANGE_MM ? "clear" : fmt(se.mm, "mm", 0);
+    $("t-mm").classList.toggle("alert", !!se.blocked || down);
+    $("t-trigger").textContent = s ? `stops at ≤ ${se.trigger_mm} mm` : "";
 
     const rec = s ? s.recording : null;
     $("r-status").classList.toggle("on", !!rec);
