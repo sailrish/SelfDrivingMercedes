@@ -8,3 +8,6 @@ venv/
 
 # Local Claude Code settings
 .claude/
+
+# Driving sessions recorded on the Pi (recorder.py)
+data/

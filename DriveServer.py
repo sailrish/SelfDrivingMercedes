@@ -27,7 +27,11 @@ Endpoints:
     WS   /ws/logs                   live server log, one text message per line
     WS   /ws/telemetry              live telemetry log (see telemetry.py), likewise
     WS   /ws/control                manual driving (JSON commands) + live car state
+    WS   /ws/data                   live recorded rows (JSON), a few per second
     GET  /state                     the car's current state and telemetry
+    GET  /data                      the recorded driving sessions (CSV files)
+    GET  /data/{file}               download one
+    DELETE /data/{file}             discard one (not the one being recorded)
     POST /run                       start a mission with the default duration
     POST /run  {"duration": 60}     same as `DriveCar.py --duration 60`
     POST /recenter                  re-calibrate the steering (both end stops)
@@ -61,6 +65,9 @@ needs the server started as `python3 DriveServer.py` (not via the uvicorn CLI).
 Every driving command is also a CONTROL event in telemetry.log, named after the
 page's button it comes from; a monitor adds STATUS events for what the
 car actually does (see telemetry.py).
+
+Each manual-driving session is also recorded as a CSV file in data/, one row
+per tick of the driver loop, for training (see recorder.py).
 """
 
 import argparse
@@ -75,13 +82,14 @@ from typing import Optional
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
 import car_control
 import manual_control
 from car_control import MISSION_TIME
 from manual_control import ManualDriver
+from recorder import Recorder, list_sessions, session_path
 from telemetry import Telemetry, stall_detail
 
 # The one BuWizz connection, and whether the steering has been homed on it.
@@ -146,6 +154,8 @@ class LogHub:
 log_hub = LogHub()
 telemetry_hub = LogHub()
 telemetry = Telemetry(publish=telemetry_hub.publish)
+data_hub = LogHub(history=300)
+recorder = Recorder(publish=lambda msg: data_hub.publish(json.dumps(msg)))
 
 
 class Timestamped:
@@ -239,9 +249,18 @@ async def _run_mission(duration):
 async def _run_manual(driver):
     async with car_lock:
         try:
+            recorder.start()
+        except OSError as e:
+            print(f"  [!] can't record this session: {e!r}")
+        try:
             await driver.run()
         except Exception as e:
             print(f"\nManual control failed: {e!r}")
+        finally:
+            try:
+                recorder.stop()
+            except OSError as e:
+                print(f"  [!] closing the recording: {e!r}")
 
 
 async def release_manual():
@@ -274,6 +293,7 @@ def car_state():
         "limits": {"speed_levels": manual_control.SPEED_LEVELS,
                    "steer_levels": manual_control.STEER_LEVELS},
         **manual_control.telemetry(connected()),
+        "recording": recorder.status(),
     }
 
 
@@ -387,6 +407,11 @@ async def stream_hub(ws, hub):
         hub.unsubscribe(q)
 
 
+@app.websocket("/ws/data")
+async def data_ws(ws: WebSocket):
+    await stream_hub(ws, data_hub)
+
+
 @app.websocket("/ws/control")
 async def control_ws(ws: WebSocket):
     await ws.accept()
@@ -445,7 +470,8 @@ async def control_command(ws, cmd):
         if not car["homed"]:
             return "The steering isn't homed; POST /recenter first."
         driver = ManualDriver(car["client"], car["char"],
-                              on_safety_stop=log_safety_stop, on_stall=log_stall)
+                              on_safety_stop=log_safety_stop, on_stall=log_stall,
+                              on_tick=recorder.row)
         manual.update(driver=driver, ws=ws,
                       task=asyncio.create_task(_run_manual(driver)))
         return None
@@ -463,15 +489,19 @@ async def control_command(ws, cmd):
         getattr(driver, method)()                  # e.g. driver.speed_up()
     telemetry.control(event, f"speed {_lvl(before[0])} -> {_lvl(driver.speed)}, "
                              f"steer {_lvl(before[1])} -> {_lvl(driver.steer)}")
+    recorder.event(event)
     return None
 
 
 def log_safety_stop(reason, speed):
     telemetry.status("SAFETY_STOP", f"{reason}; speed {_lvl(speed)} -> 0")
+    recorder.event("SAFETY_STOP", reason)
 
 
 def log_stall(pwm, vel):
-    telemetry.status("STALL", stall_detail(pwm, vel))
+    detail = stall_detail(pwm, vel)
+    telemetry.status("STALL", detail)
+    recorder.event("STALL", detail)
 
 
 def _lvl(level):
@@ -482,6 +512,32 @@ def _lvl(level):
 @app.get("/state")
 async def state():
     return car_state()
+
+
+@app.get("/data")
+async def data_list():
+    return {"sessions": list_sessions(active=recorder.name if recorder.active else None)}
+
+
+@app.get("/data/{name}")
+async def data_file(name: str):
+    path = session_path(name)
+    if path is None:
+        raise HTTPException(status_code=404, detail="No such session file.")
+    return FileResponse(path, media_type="text/csv", filename=name)
+
+
+@app.delete("/data/{name}")
+async def data_discard(name: str):
+    path = session_path(name)
+    if path is None:
+        raise HTTPException(status_code=404, detail="No such session file.")
+    if recorder.active and recorder.name == name:
+        raise HTTPException(status_code=409,
+                            detail="That session is still recording; release control first.")
+    os.remove(path)
+    print(f"Discarded data/{name}.")
+    return {"status": "discarded", "file": name}
 
 
 @app.post("/run", status_code=202)
@@ -498,6 +554,7 @@ async def recenter():
     try:
         if manual_active():
             # The manual driver holds the car; it pauses itself to re-home.
+            recorder.event("RECENTER")
             car["homed"] = await manual["driver"].recenter()
         else:
             check_ready()
@@ -521,6 +578,7 @@ async def trim(req: TrimRequest):
         # The manual driver re-sends the steering target 20 times a second,
         # so the wheels follow the new straight ahead on their own.
         car_control.trim_steering(req.degrees)
+        recorder.event("TRIM", f"{req.degrees:+d} deg")
     else:
         check_ready()
         async with car_lock:
