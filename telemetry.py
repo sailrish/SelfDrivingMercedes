@@ -12,8 +12,9 @@ which kind of event a line is:
              the front distance while the car is moving, STALL when drive
              power is on but the motor isn't turning, and SAFETY_STOP when the
              car stops itself under manual control (see manual_control.py),
-             and BATTERY when the brick's battery level, USB or charging
-             state changes
+             BATTERY when the brick's battery level, USB or charging state
+             changes, and SENSOR when the front sensor goes down or comes
+             back (logged by DriveServer.py's sensor watchdog)
 
     2026-11-08 16:02:11.123  CONTROL  FORWARD_LEFT  speed +1 -> +2, steer 0 -> -1
     2026-11-08 16:02:11.180  STATUS   SPEED         vel +28 (moving), drive 0.84 A

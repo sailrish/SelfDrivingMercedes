@@ -12,7 +12,11 @@ methods only change those targets; one loop sends them to the brick 20 times a
 second (a single 0x31 packet carrying drive PWM and steering degrees) and feeds
 the watchdog, so a button press never waits on Bluetooth.
 
-The loop also enforces three safety stops, all of which drop the speed to 0:
+The loop also enforces four safety stops, all of which drop the speed to 0
+(and so brake the drive):
+    - front sensor down: missing, or no valid reading for
+      car_control.SENSOR_DOWN_S -- and while it's down the speed stays at 0,
+      forward and reverse (steering still works)
     - dead-man: nothing heard from the controlling page for DEADMAN_S seconds
     - front sensor: an obstacle within stop_distance() while going forward --
       further away the faster the car is going (reverse still works, so the
@@ -144,7 +148,10 @@ class ManualDriver:
         self._stop.set()
 
     def set_speed(self, level):
-        """Jump straight to a speed level (clamped to the range)."""
+        """Jump straight to a speed level (clamped to the range). Held at 0
+        while the front sensor is down."""
+        if not car_control.sensor_ok():
+            level = 0
         self.speed = max(-SPEED_LEVELS, min(SPEED_LEVELS, level))
 
     def set_steer(self, level):
@@ -208,6 +215,8 @@ class ManualDriver:
             self.on_tick = None
 
     def _safety_stops(self):
+        if self.speed != 0 and not car_control.sensor_ok():
+            self._safety_stop(f"front sensor down ({car_control.sensor_down_reason()})")
         if self.speed != 0 and time.time() - self.last_heard > DEADMAN_S:
             self._safety_stop(f"no word from the page for {DEADMAN_S:.0f} s")
         if self.speed > 0:
@@ -272,6 +281,7 @@ def telemetry(connected):
     cal = car_control.steer_cal
     lock = None if pos is None else cal["lock_right"] if pos >= cal["center"] else cal["lock_left"]
     mm = car_control.read_distance()
+    sensor_ok = car_control.sensor_ok()
     return {
         "drive": {
             "vel": vel,                                     # brick's raw units
@@ -301,6 +311,8 @@ def telemetry(connected):
         "accel_g": s.get("accel_g"),               # brick's accelerometer x, y, z
         "sensor": {
             "present": car_control.distance_sensor is not None,
+            "ok": sensor_ok,               # False: down, and driving is blocked
+            "down_reason": None if sensor_ok else car_control.sensor_down_reason(),
             "mm": mm,
             "trigger_mm": car_control.SENSOR_TRIGGER_MM,
             "blocked": mm is not None and mm <= car_control.SENSOR_TRIGGER_MM,

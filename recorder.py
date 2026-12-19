@@ -32,7 +32,7 @@ Columns (units are in the names; a blank cell means "not known"):
     stop_mm           front-sensor stop distance at the measured speed
     event             what happened since the last row: ENGAGE, a pad button
                       (FORWARD_LEFT, STOP, ...), SAFETY_STOP, STALL, RECENTER,
-                      TRIM; several are joined with "|"
+                      TRIM, SENSOR_DOWN, SENSOR_OK; several are joined with "|"
     note              details for the events, e.g. a safety stop's reason
 
 The human-readable event log (telemetry.log) is written as before; this is

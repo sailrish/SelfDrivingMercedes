@@ -68,6 +68,13 @@ car actually does (see telemetry.py).
 
 Each manual-driving session is also recorded as a CSV file in data/, one row
 per tick of the driver loop, for training (see recorder.py).
+
+Nothing drives without the front sensor. A watchdog polls it, and when it's
+down (missing, or no valid reading for car_control.SENSOR_DOWN_S) the manual
+driver brakes to a stop and refuses speed commands, a running mission is
+cancelled, and /run is refused, until it recovers; meanwhile the watchdog sets
+the sensor up again every SENSOR_REINIT_S. Each change is logged, and is a
+SENSOR event in telemetry.log and SENSOR_DOWN / SENSOR_OK in the recording.
 """
 
 import argparse
@@ -104,6 +111,9 @@ mission_task: Optional[asyncio.Task] = None
 manual = {"driver": None, "task": None, "ws": None}
 
 STATE_PERIOD = 0.1      # seconds between state pushes on /ws/control
+SENSOR_POLL_S = 0.05    # the sensor watchdog polls the front sensor this often
+SENSOR_REINIT_S = 2.0   # and while it's down, sets it up again this often
+SENSOR_BLOCKED = "Front sensor down: driving is blocked until it recovers."
 # /ws/control driving commands, one per button on the page's control pad: the
 # telemetry event each is logged as, and the ManualDriver methods it calls.
 PAD_COMMANDS = {
@@ -220,6 +230,48 @@ def check_ready():
         raise HTTPException(status_code=409, detail=reason)
 
 
+async def sensor_watchdog():
+    """Poll the front sensor and act when it goes down or comes back: stop a
+    mission (the manual driver stops itself), log it, and keep trying to set
+    the sensor up again while it's down."""
+    down_since = None
+    next_reinit = 0.0
+    last_error = None           # a set-up error is logged once, not every retry
+    while True:
+        await asyncio.sleep(SENSOR_POLL_S)
+        car_control.read_distance()                # keeps the readings fresh
+        ok = car_control.sensor_ok()
+        now = time.monotonic()
+        if not ok and down_since is None:
+            down_since, next_reinit, last_error = now, now + SENSOR_REINIT_S, None
+            reason = car_control.sensor_down_reason()
+            print(f"  [!] front sensor down ({reason}); driving blocked")
+            telemetry.status("SENSOR", f"down ({reason}); driving blocked")
+            recorder.event("SENSOR_DOWN", reason)
+            if mission_active():
+                print("  [!] stopping the mission: front sensor down")
+                mission_task.cancel()
+        elif ok and down_since is not None:
+            took = f"back after {now - down_since:.1f} s"
+            print(f"  front sensor {took}; driving allowed")
+            telemetry.status("SENSOR", took)
+            recorder.event("SENSOR_OK", took)
+            down_since = None
+        if not ok and now >= next_reinit:
+            next_reinit = now + SENSOR_REINIT_S
+            car_control.sensor_reinit["busy"] = True
+            try:
+                error = await asyncio.to_thread(car_control.reinit_sensor)
+            finally:
+                car_control.sensor_reinit["busy"] = False
+            if error is None:
+                print("  front sensor set up again")
+            elif error != last_error:
+                print(f"  [!] front sensor set-up failed (retrying every "
+                      f"{SENSOR_REINIT_S:.0f} s): {error}")
+            last_error = error
+
+
 async def connect_and_home():
     """Connect to the BuWizz and find the steering center. A new connection
     may mean a new encoder zero, so it is always homed. Caller holds car_lock.
@@ -333,10 +385,12 @@ async def lifespan(_app):
     keepalive_task = asyncio.create_task(keepalive())
     monitor_task = asyncio.create_task(
         telemetry.monitor(telemetry_active, lambda: not manual_active()))
+    watchdog_task = asyncio.create_task(sensor_watchdog())
     yield
     # Shutdown: stop any mission (drive_session stops the motors) and disconnect.
     keepalive_task.cancel()
     monitor_task.cancel()
+    watchdog_task.cancel()
     await release_manual()
     if mission_task is not None and not mission_task.done():
         mission_task.cancel()
@@ -485,6 +539,8 @@ async def control_command(ws, cmd):
         return "Take control first."
     before = (driver.speed, driver.steer)
     event, methods = PAD_COMMANDS[cmd]
+    if ({"speed_up", "slow_down"} & set(methods)) and not car_control.sensor_ok():
+        return SENSOR_BLOCKED                      # diagonals don't half-apply
     for method in methods:
         getattr(driver, method)()                  # e.g. driver.speed_up()
     telemetry.control(event, f"speed {_lvl(before[0])} -> {_lvl(driver.speed)}, "
@@ -545,6 +601,8 @@ async def run(req: Optional[RunRequest] = None):
     global mission_task
     req = req or RunRequest()
     check_ready()
+    if not car_control.sensor_ok():
+        raise HTTPException(status_code=409, detail=SENSOR_BLOCKED)
     mission_task = asyncio.create_task(_run_mission(req.duration))
     return {"status": "started", "duration": req.duration}
 

@@ -151,6 +151,7 @@ STATUS_DROP_LOG_S = 10      # report dropped reports at most this often
 SENSOR_TRIGGER_MM = 250  # obstacle if the front sensor reads <= this (and > 0)
 SENSOR_MIN_MM     = 1    # readings at/below this are treated as invalid/noise
 SENSOR_STALE_S    = 0.25 # a measurement older than this counts as no reading
+SENSOR_DOWN_S     = 0.5  # no valid reading for this long: the sensor is down
 
 latest_status = {}
 # The status filter's state: the steering motor's pos-to-abs_pos offset, the
@@ -168,7 +169,11 @@ ACCEL_G_PER_DIGIT = 0.000488    # accelerometer scale, g per 16-bit digit
 drive_command = {"pwm": 0}
 disconnect_info = {"reason": None}
 distance_sensor = None    # set in main() when the VL53L0X is present
-last_distance = {"mm": None, "t": 0.0}   # latest sensor measurement and when
+# The latest sensor measurement and when, and when the last valid one was.
+last_distance = {"mm": None, "t": 0.0, "valid_t": 0.0}
+# True while the sensor is being re-initialised (from a worker thread), so
+# read_distance() stays off the I2C bus meanwhile.
+sensor_reinit = {"busy": False}
 sensor_stats = {"readings": 0}            # measurements taken, for rate logging
 # Filled in by calibrate_steering()/abs_home() (see set_steering()): straight
 # ahead and the half-lock in motor degrees, each side's usable lock from
@@ -714,6 +719,16 @@ class StallDetector:
         return False
 
 
+def _open_sensor():
+    """Set up the VL53L0X from scratch and start it ranging back to back (one
+    measurement per ~33 ms timing budget), so read_distance() never has to
+    wait. Returns the sensor; raises if it can't be reached. Doesn't print,
+    so it can run in a worker thread."""
+    sensor = adafruit_vl53l0x.VL53L0X(board.I2C())
+    sensor.start_continuous()
+    return sensor
+
+
 def init_sensor():
     """Bring up the VL53L0X front sensor if the libraries and hardware are
     present. Sets the module-level `distance_sensor`. Returns True on success."""
@@ -722,11 +737,7 @@ def init_sensor():
         print("Front sensor: libraries not available -> velocity-stall detection only.")
         return False
     try:
-        i2c = board.I2C()
-        distance_sensor = adafruit_vl53l0x.VL53L0X(i2c)
-        # Range back to back (one measurement per ~33 ms timing budget), so
-        # read_distance() never has to wait for a measurement.
-        distance_sensor.start_continuous()
+        distance_sensor = _open_sensor()
         print("Front sensor: VL53L0X ready, ranging continuously.")
         return True
     except Exception as e:
@@ -735,19 +746,57 @@ def init_sensor():
         return False
 
 
+def reinit_sensor():
+    """Set the front sensor up again after it went quiet (e.g. a supply blip
+    reset it, which stops continuous ranging). Blocking: run it in a worker
+    thread with sensor_reinit["busy"] set, so read_distance() keeps off the
+    bus. Returns None on success, else the error. Doesn't print."""
+    global distance_sensor
+    if not SENSOR_LIBS_OK:
+        return "sensor libraries not available"
+    try:
+        distance_sensor = _open_sensor()
+        return None
+    except Exception as e:
+        return repr(e)
+
+
+def sensor_ok():
+    """Whether the front sensor is working: present, not being set up again,
+    and with a valid reading in the last SENSOR_DOWN_S. Driving needs it."""
+    return (distance_sensor is not None and not sensor_reinit["busy"]
+            and time.time() - last_distance["valid_t"] <= SENSOR_DOWN_S)
+
+
+def sensor_down_reason():
+    """Why sensor_ok() is False, in words (None if it's fine)."""
+    if sensor_ok():
+        return None
+    if distance_sensor is None:
+        return "no sensor"
+    if sensor_reinit["busy"]:
+        return "re-initialising"
+    if not last_distance["valid_t"]:
+        return "no valid reading yet"
+    return f"no valid reading for {time.time() - last_distance['valid_t']:.1f} s"
+
+
 def read_distance():
     """Latest front obstacle distance in mm, or None if no sensor, a bad read,
     or no measurement for SENSOR_STALE_S. The sensor ranges continuously, so
     this never waits: it takes the new measurement if one is ready, else
     returns the last. Values at or below SENSOR_MIN_MM are treated as invalid
     (error/no-return)."""
-    if distance_sensor is None:
+    if distance_sensor is None or sensor_reinit["busy"]:
         return None
     now = time.time()
     try:
         if distance_sensor.data_ready:
             mm = distance_sensor.range
-            last_distance.update(mm=mm if mm > SENSOR_MIN_MM else None, t=now)
+            valid = mm > SENSOR_MIN_MM
+            last_distance.update(mm=mm if valid else None, t=now)
+            if valid:
+                last_distance["valid_t"] = now
             sensor_stats["readings"] += 1
     except Exception:
         pass                                       # keep the last; it goes stale

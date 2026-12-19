@@ -301,6 +301,7 @@
       <dt>Brick error</dt><dd id="t-err">—</dd>
     </dl></div>
     <div class="panel"><h2>Front sensor</h2><dl>
+      <dt>Status</dt><dd id="t-sensor">—</dd>
       <dt>Distance</dt><dd id="t-mm">—</dd>
       <dt>Stops at</dt><dd id="t-trigger">—</dd>
     </dl></div>
@@ -691,6 +692,9 @@
   const fmt = (v, unit, digits = 2) =>
     v === null || v === undefined ? "—" : `${Number(v).toFixed(digits)} ${unit}`;
 
+  const SPEED_CMDS = new Set(["speed_up", "slow_down", "forward_left", "forward_right",
+                              "reverse_left", "reverse_right"]);
+
   function render() {
     const s = state;
     const connected = !!(s && s.connected);
@@ -711,7 +715,12 @@
     engage.disabled = !connected || !(free || controller);
     engage.textContent = controller ? "Release control" : "Take control";
     engage.classList.toggle("on", controller);
-    document.querySelectorAll(".pad button").forEach((b) => { b.disabled = !controller; });
+    // Without the front sensor the car can't move (the server refuses), so
+    // only steering and STOP stay live.
+    const sensorDown = !!(s && s.sensor && s.sensor.ok === false);
+    document.querySelectorAll(".pad button").forEach((b) => {
+      b.disabled = !controller || (sensorDown && SPEED_CMDS.has(b.dataset.cmd));
+    });
 
     const lim = s ? s.limits : { speed_levels: 6, steer_levels: 2 };
     const m = s && s.manual;
@@ -734,6 +743,9 @@
     $("t-charge").textContent = !known(b.usb) ? "—"
       : b.charging ? `yes${known(b.charge_ma) ? `, ${b.charge_ma} mA` : ""}`
       : b.usb ? "no (USB in, full)" : "no";
+    $("t-sensor").textContent = !s ? "—"
+      : se.ok === false ? `DOWN (${se.down_reason}) — driving blocked` : "ok";
+    $("t-sensor").classList.toggle("alert", !!s && se.ok === false);
     $("t-mm").textContent = !s ? "—" : !se.present ? "no sensor" : fmt(se.mm, "mm", 0);
     $("t-mm").classList.toggle("alert", !!se.blocked);
     $("t-trigger").textContent = s ? `≤ ${se.trigger_mm} mm` : "—";
