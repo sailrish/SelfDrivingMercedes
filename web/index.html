@@ -582,12 +582,21 @@
     msgTimer = setTimeout(() => { el.textContent = ""; }, 6000);
   }
 
+  // A server notice (e.g. control released for being idle) is shown once; the
+  // first state after (re)connecting only records the current one.
+  let noticeId = null;
+  function checkNotice(n) {
+    if (!n) return;
+    if (noticeId !== null && n.id > noticeId && n.msg) showMsg(n.msg, true);
+    noticeId = n.id;
+  }
+
   keepOpen("/ws/control", {
-    open: (ws) => { control = ws; setStatus(true, "server live"); },
+    open: (ws) => { control = ws; noticeId = null; setStatus(true, "server live"); },
     message: (data) => {
       const msg = JSON.parse(data);
       if (msg.type === "error") showMsg(msg.msg, true);
-      else if (msg.type === "state") { state = msg; render(); }
+      else if (msg.type === "state") { checkNotice(msg.notice); state = msg; render(); }
     },
     close: (retry) => {
       control = null;

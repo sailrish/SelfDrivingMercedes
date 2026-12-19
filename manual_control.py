@@ -23,13 +23,17 @@ The loop also enforces four safety stops, all of which drop the speed to 0
       car can back away)
     - stall: drive power on but the drive motor not turning (see
       car_control.StallDetector), e.g. pushing against something
+
+And it gives control back on its own (ending run()) once the car has been
+stopped, with no driving command, for IDLE_RELEASE_S -- so a page left in
+control doesn't keep the car armed, or keep recording, unattended.
 """
 
 import asyncio
 import time
 
 import car_control
-from car_control import (DRIVE_PORT, STEER_PORT, WATCHDOG_FEED,
+from car_control import (DRIVE_PORT, STALL_VEL, STEER_PORT, WATCHDOG_FEED,
                          feed_watchdog, motor_ext_packet, motor_packet, send,
                          steer_target)
 
@@ -49,6 +53,7 @@ STEADY_VEL_REVERSE = (0, 25, 47, 65, 89, 99, 118)   # reverse runs faster
 STEER_LEVELS = 2       # levels each side of center; the last one is full lock
 
 DEADMAN_S = 1.0        # stop driving if the page goes quiet this long
+IDLE_RELEASE_S = 60.0  # release control after this long stopped and untouched
 LOOP_HZ = 20
 RATE_LOG_S = 10.0      # log the loop and sensor rates this often while engaged
 
@@ -100,16 +105,19 @@ class ManualDriver:
     (holding the server's car lock), change the targets with the command
     methods, and end it with request_stop(). If given, `on_stall(pwm, vel)` is
     called when the drive stalls, `on_safety_stop(reason, speed)` when a
-    safety stop drops the speed from `speed` to 0, and `on_tick(driver, pwm,
-    target, brake)` after each tick's packet is sent (the session recorder)."""
+    safety stop drops the speed from `speed` to 0, `on_tick(driver, pwm,
+    target, brake)` after each tick's packet is sent (the session recorder),
+    and `on_idle(seconds)` when it releases control for being idle."""
 
     def __init__(self, client, char, on_safety_stop=None, on_stall=None,
-                 on_tick=None):
+                 on_tick=None, on_idle=None):
         self.client = client
         self.char = char
         self.on_safety_stop = on_safety_stop
         self.on_stall = on_stall
         self.on_tick = on_tick
+        self.on_idle = on_idle
+        self.last_active = time.monotonic()  # last driving command or movement
         self._stall = car_control.StallDetector()
         self.speed = 0                 # -SPEED_LEVELS .. +SPEED_LEVELS
         self.steer = 0                 # -STEER_LEVELS .. +STEER_LEVELS
@@ -124,6 +132,11 @@ class ManualDriver:
     def heard_from(self):
         """The controlling page is still there (any message counts)."""
         self.last_heard = time.time()
+
+    def mark_active(self):
+        """Someone is driving (a pad button, recenter or trim): restart the
+        idle clock. Pings don't count."""
+        self.last_active = time.monotonic()
 
     def speed_up(self):
         self.set_speed(self.speed + 1)
@@ -171,6 +184,7 @@ class ManualDriver:
                 started = time.monotonic()
                 async with self._link:
                     self._safety_stops()
+                    self._check_idle()           # this tick's row shows it
                     pwm = speed_pwm(self.speed)
                     target = int(steer_target(steer_frac(self.steer)))
                     brake = DRIVE_BRAKE if self.speed == 0 else 0
@@ -213,6 +227,19 @@ class ManualDriver:
         except Exception as e:
             print(f"  [!] on_tick failed, no longer called: {e!r}")
             self.on_tick = None
+
+    def _check_idle(self):
+        """Release control (end run() after this tick) once the car has been
+        stopped, with no driving command, for IDLE_RELEASE_S."""
+        vel = car_control.drive_vel()
+        now = time.monotonic()
+        if self.speed != 0 or (vel is not None and abs(vel) >= STALL_VEL):
+            self.last_active = now
+        elif now - self.last_active >= IDLE_RELEASE_S and not self._stop.is_set():
+            print(f"  idle for {IDLE_RELEASE_S:.0f} s -> releasing control")
+            if self.on_idle is not None:
+                self.on_idle(IDLE_RELEASE_S)
+            self._stop.set()
 
     def _safety_stops(self):
         if self.speed != 0 and not car_control.sensor_ok():

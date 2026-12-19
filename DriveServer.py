@@ -75,6 +75,10 @@ driver brakes to a stop and refuses speed commands, a running mission is
 cancelled, and /run is refused, until it recovers; meanwhile the watchdog sets
 the sensor up again every SENSOR_REINIT_S. Each change is logged, and is a
 SENSOR event in telemetry.log and SENSOR_DOWN / SENSOR_OK in the recording.
+
+Manual control is released on its own once the car has sat stopped, with no
+driving command, for manual_control.IDLE_RELEASE_S (which also ends the
+recording).
 """
 
 import argparse
@@ -109,6 +113,9 @@ mission_task: Optional[asyncio.Task] = None
 # Manual control, while engaged: the driver, its send-loop task (which holds
 # car_lock) and the /ws/control socket that controls it.
 manual = {"driver": None, "task": None, "ws": None}
+# The latest thing the page should be told about control ending on its own:
+# a new id means a new message (the page shows it once).
+manual_notice = {"id": 0, "msg": None}
 
 STATE_PERIOD = 0.1      # seconds between state pushes on /ws/control
 SENSOR_POLL_S = 0.05    # the sensor watchdog polls the front sensor this often
@@ -299,6 +306,14 @@ async def _run_mission(duration):
 
 
 async def _run_manual(driver):
+    try:
+        await _drive_manual(driver)
+    finally:
+        if manual["driver"] is driver:            # ended on its own (idle, lost link)
+            manual.update(driver=None, task=None, ws=None)
+
+
+async def _drive_manual(driver):
     async with car_lock:
         try:
             recorder.start()
@@ -346,6 +361,7 @@ def car_state():
                    "steer_levels": manual_control.STEER_LEVELS},
         **manual_control.telemetry(connected()),
         "recording": recorder.status(),
+        "notice": manual_notice,
     }
 
 
@@ -525,7 +541,7 @@ async def control_command(ws, cmd):
             return "The steering isn't homed; POST /recenter first."
         driver = ManualDriver(car["client"], car["char"],
                               on_safety_stop=log_safety_stop, on_stall=log_stall,
-                              on_tick=recorder.row)
+                              on_tick=recorder.row, on_idle=log_idle_release)
         manual.update(driver=driver, ws=ws,
                       task=asyncio.create_task(_run_manual(driver)))
         return None
@@ -537,6 +553,7 @@ async def control_command(ws, cmd):
         return f"Unknown command: {cmd!r}"
     if not in_control:
         return "Take control first."
+    driver.mark_active()                           # even a refused press counts
     before = (driver.speed, driver.steer)
     event, methods = PAD_COMMANDS[cmd]
     if ({"speed_up", "slow_down"} & set(methods)) and not car_control.sensor_ok():
@@ -552,6 +569,14 @@ async def control_command(ws, cmd):
 def log_safety_stop(reason, speed):
     telemetry.status("SAFETY_STOP", f"{reason}; speed {_lvl(speed)} -> 0")
     recorder.event("SAFETY_STOP", reason)
+
+
+def log_idle_release(seconds):
+    detail = f"stopped and untouched for {seconds:.0f} s"
+    telemetry.status("IDLE_RELEASE", f"{detail}; control released")
+    recorder.event("IDLE_RELEASE", detail)
+    manual_notice.update(id=manual_notice["id"] + 1,
+                         msg=f"Control released: the car was {detail}.")
 
 
 def log_stall(pwm, vel):
@@ -613,6 +638,7 @@ async def recenter():
         if manual_active():
             # The manual driver holds the car; it pauses itself to re-home.
             recorder.event("RECENTER")
+            manual["driver"].mark_active()
             car["homed"] = await manual["driver"].recenter()
         else:
             check_ready()
@@ -637,6 +663,7 @@ async def trim(req: TrimRequest):
         # so the wheels follow the new straight ahead on their own.
         car_control.trim_steering(req.degrees)
         recorder.event("TRIM", f"{req.degrees:+d} deg")
+        manual["driver"].mark_active()
     else:
         check_ready()
         async with car_lock:

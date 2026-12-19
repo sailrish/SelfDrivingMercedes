@@ -8,6 +8,9 @@ is one (observation, action) sample.
 
     data/drive_2026-12-19_10-30-05.csv     (named after when control was taken)
 
+A session longer than MAX_SESSION_S carries on in a new file, whose first row
+has the event CONTINUED (and the previous file's name as its note).
+
 Columns (units are in the names; a blank cell means "not known"):
     timestamp         local time, to the millisecond: 2026-12-19 10:30:05.123
     t_s               seconds since the session started
@@ -32,7 +35,10 @@ Columns (units are in the names; a blank cell means "not known"):
     stop_mm           front-sensor stop distance at the measured speed
     event             what happened since the last row: ENGAGE, a pad button
                       (FORWARD_LEFT, STOP, ...), SAFETY_STOP, STALL, RECENTER,
-                      TRIM, SENSOR_DOWN, SENSOR_OK; several are joined with "|"
+                      TRIM, SENSOR_DOWN, SENSOR_OK, IDLE_RELEASE (the last
+                      row before control was released for being idle),
+                      CONTINUED (first row of a file that continues a long
+                      session); several are joined with "|"
     note              details for the events, e.g. a safety stop's reason
 
 The human-readable event log (telemetry.log) is written as before; this is
@@ -58,6 +64,7 @@ COLUMNS = ("timestamp", "t_s", "sensor_mm", "sensor_new", "vel", "speed_ms",
            "speed_level", "steer_level", "drive_pwm", "steer_target_deg",
            "brake", "stop_mm", "event", "note")
 
+MAX_SESSION_S = 30 * 60 # start a new file after this long
 LIVE_EVERY = 5          # publish every 5th row to the page (4 a second) ...
 RATE_WINDOW_S = 2.0     # ... and measure the row rate over this long
 
@@ -97,8 +104,9 @@ class Recorder:
     def active(self):
         return self.file is not None
 
-    def start(self):
-        """Open a new session file (closing any open one first)."""
+    def start(self, first_event="ENGAGE", note=""):
+        """Open a new session file (closing any open one first). Its first
+        row carries `first_event` (and `note`)."""
         self.stop()
         os.makedirs(self.data_dir, exist_ok=True)
         base = time.strftime("drive_%Y-%m-%d_%H-%M-%S")
@@ -112,7 +120,7 @@ class Recorder:
         self.writer.writerow(COLUMNS)
         self.name, self.rows = name, 0
         self.started = time.monotonic()
-        self.events, self.notes = ["ENGAGE"], []
+        self.events, self.notes = [first_event], [note] if note else []
         self.last_readings = car_control.sensor_stats["readings"]
         self.tick_times.clear()
         print(f"Recording to data/{name}")
@@ -131,6 +139,10 @@ class Recorder:
         sent drive `pwm`, steering servo `target` and `brake`."""
         if not self.active:
             return
+        if time.monotonic() - self.started >= MAX_SESSION_S:
+            previous = self.name
+            self.stop()
+            self.start("CONTINUED", f"continues {previous}")
         now_wall, now = time.time(), time.monotonic()
         cal = car_control.steer_cal
         center = cal["center"]

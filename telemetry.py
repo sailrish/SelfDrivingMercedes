@@ -14,7 +14,8 @@ which kind of event a line is:
              car stops itself under manual control (see manual_control.py),
              BATTERY when the brick's battery level, USB or charging state
              changes, and SENSOR when the front sensor goes down or comes
-             back (logged by DriveServer.py's sensor watchdog)
+             back (logged by DriveServer.py's sensor watchdog), and
+             IDLE_RELEASE when manual control is given back for being idle
 
     2026-11-08 16:02:11.123  CONTROL  FORWARD_LEFT  speed +1 -> +2, steer 0 -> -1
     2026-11-08 16:02:11.180  STATUS   SPEED         vel +28 (moving), drive 0.84 A
