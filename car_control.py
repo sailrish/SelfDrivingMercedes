@@ -156,6 +156,8 @@ latest_status = {}
 # The status filter's state: the steering motor's pos-to-abs_pos offset, the
 # drops in a row, and the drops not yet reported (see on_status()).
 status_filter = {"offset": None, "drops": 0, "unreported": 0, "logged": 0.0}
+# When (time.monotonic()) the latest status report was kept, or None.
+status_stats = {"kept_at": None}
 # The drive PWM most recently sent to the brick, whoever sent it (see send()).
 drive_command = {"pwm": 0}
 disconnect_info = {"reason": None}
@@ -283,6 +285,7 @@ def on_status(_sender, data):
             f["offset"] = None                     # relearn from this report
         f["drops"] = 0
         latest_status.update(s)
+        status_stats["kept_at"] = time.monotonic()
         if f["offset"] is None:
             f["offset"] = _abs_offset(s)
     else:
@@ -874,6 +877,7 @@ async def connect():
     `await client.disconnect()`."""
     # Clear state left over from a previous connection in this process.
     latest_status.clear()
+    status_stats["kept_at"] = None
     status_filter.update(offset=None, drops=0, unreported=0)
     drive_command["pwm"] = 0
     disconnect_info["reason"] = None
