@@ -275,7 +275,8 @@
         <button id="trim-right" type="button" title="Move straight ahead right" disabled>▶</button>
       </div>
       <div id="msg"></div>
-      <div class="hint">Keys while in control: ↑ ↓ speed, ← → steer, space = stop, Enter = straight.</div>
+      <div class="hint">Keys while in control: ↑ ↓ speed, ← → steer, Enter = stop, space = straight;
+        Shift+← → = forward diagonals, Option/Alt+← → (or Ctrl) = reverse diagonals.</div>
     </div>
   </section>
 
@@ -805,9 +806,21 @@
   // space on a focused button presses the shortcut, not the button.
   const KEYS = { ArrowUp: "speed_up", ArrowDown: "slow_down",
                  ArrowLeft: "turn_left", ArrowRight: "turn_right",
-                 " ": "all_stop", Enter: "straight" };
+                 Enter: "all_stop", " ": "straight" };
+  // Diagonals: Shift + ← / → go forward-left / forward-right, Option (Alt) or
+  // Ctrl + ← / → reverse-left / reverse-right. (macOS keeps Ctrl + ← / → for
+  // switching desktops unless that's turned off, hence Option as well.)
+  // Cmd combinations are left to the browser.
+  function keyCommand(e) {
+    if (e.metaKey) return null;
+    const side = { ArrowLeft: "left", ArrowRight: "right" }[e.key];
+    if (side && e.shiftKey) return `forward_${side}`;
+    if (side && (e.altKey || e.ctrlKey)) return `reverse_${side}`;
+    if (e.shiftKey || e.altKey || e.ctrlKey) return null;
+    return KEYS[e.key] || null;
+  }
   document.addEventListener("keydown", (e) => {
-    const cmd = KEYS[e.key];
+    const cmd = keyCommand(e);
     if (!cmd || !(state && state.controller) || e.repeat) return;
     e.preventDefault();
     send(cmd);
