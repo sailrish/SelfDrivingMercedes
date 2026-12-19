@@ -29,17 +29,23 @@ Columns (units are in the names; a blank cell means "not known"):
     status_age_ms     how old the brick's latest status report is
     speed_level       commanded speed level (-6 .. +6)
     steer_level       commanded steering level (-2 .. +2)
+    gear              selected gear: 1 Drive, -1 Reverse (the speed level's
+                      sign, and the direction "faster" goes from 0)
     drive_pwm         drive PWM sent this tick (signed)
     steer_target_deg  steering target sent this tick, from straight ahead
     brake             1 if the drive was braked this tick (speed level 0)
     stop_mm           front-sensor stop distance at the measured speed
     event             what happened since the last row: ENGAGE, a pad button
-                      (FORWARD_LEFT, STOP, ...), SAFETY_STOP, STALL, RECENTER,
+                      (FASTER_LEFT, GEAR_R, STOP, ...), SAFETY_STOP, STALL, RECENTER,
                       TRIM, SENSOR_DOWN, SENSOR_OK, IDLE_RELEASE (the last
                       row before control was released for being idle),
                       CONTINUED (first row of a file that continues a long
                       session); several are joined with "|"
-    note              details for the events, e.g. a safety stop's reason
+    note              details for the events, e.g. a safety stop's reason, or
+                      "auto: gear change" on the SLOWER / GEAR_x / STRAIGHT /
+                      FASTER
+                      steps the driver takes by itself when the gear is
+                      changed on the move
 
 The human-readable event log (telemetry.log) is written as before; this is
 the machine-readable side.
@@ -61,7 +67,7 @@ FILE_RE = re.compile(r"^drive_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(_\d+)?\.csv$")
 COLUMNS = ("timestamp", "t_s", "sensor_mm", "sensor_new", "vel", "speed_ms",
            "drive_a", "steer_deg", "steer_frac", "vbat", "battery_level",
            "accel_x_g", "accel_y_g", "accel_z_g", "status_age_ms",
-           "speed_level", "steer_level", "drive_pwm", "steer_target_deg",
+           "speed_level", "steer_level", "gear", "drive_pwm", "steer_target_deg",
            "brake", "stop_mm", "event", "note")
 
 MAX_SESSION_S = 30 * 60 # start a new file after this long
@@ -174,6 +180,7 @@ class Recorder:
             "status_age_ms": None if kept is None else round((now - kept) * 1000),
             "speed_level": driver.speed,
             "steer_level": driver.steer,
+            "gear": driver.gear,
             "drive_pwm": pwm,
             "steer_target_deg": round(target - center, 1),
             "brake": int(bool(brake)),
@@ -187,7 +194,7 @@ class Recorder:
             _cell(values["drive_a"], 2), _cell(values["steer_deg"]),
             _cell(values["steer_frac"], 3), _cell(values["vbat"], 2),
             _cell(values["battery_level"]), _cell(accel[0], 3), _cell(accel[1], 3),
-            _cell(accel[2], 3), _cell(values["status_age_ms"]), driver.speed, driver.steer, pwm,
+            _cell(accel[2], 3), _cell(values["status_age_ms"]), driver.speed, driver.steer, driver.gear, pwm,
             f"{values['steer_target_deg']:.1f}", values["brake"],
             values["stop_mm"], values["event"], values["note"]])
         self.rows += 1

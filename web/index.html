@@ -101,9 +101,19 @@
   .pad {
     display: grid;
     grid-template-columns: repeat(3, 76px);
-    grid-template-rows: repeat(3, 56px) 40px;
+    grid-template-rows: repeat(3, 56px) 40px 40px;
     gap: 6px;
   }
+  .pad .gears { grid-area: 5 / 1 / 6 / 4; display: flex; }
+  .pad .gears button { flex: 1; font-weight: 700; border-radius: 0; }
+  .pad .gears button:first-child { border-radius: 6px 0 0 6px; }
+  .pad .gears button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+  .pad .gears button.on.drive   { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .pad .gears button.on.reverse { background: var(--reverse); border-color: var(--reverse); color: #fff; }
+  /* The gear a change on the move is heading for, until the car has stopped. */
+  .pad .gears button.pending { box-shadow: inset 0 0 0 2px var(--reverse); animation: blink 0.8s steps(1) infinite; }
+  .pad .gears button.pending.drive { box-shadow: inset 0 0 0 2px var(--accent); }
+  @media (prefers-reduced-motion: reduce) { .pad .gears button.pending { animation: none; } }
   .pad button { font-size: 14px; padding: 0; }
   .pad .up    { grid-area: 1 / 2; }
   .pad .left  { grid-area: 2 / 1; }
@@ -249,18 +259,23 @@
 
   <section class="panel control">
     <div class="pad">
-      <!-- Each button sends its own command, so telemetry can tell them apart;
-           a diagonal steps both the speed and the steering. -->
-      <button class="up-left diag" data-cmd="forward_left" type="button" title="Forward + Left" disabled>↖</button>
-      <button class="up-right diag" data-cmd="forward_right" type="button" title="Forward + Right" disabled>↗</button>
-      <button class="down-left diag" data-cmd="reverse_left" type="button" title="Reverse + Left" disabled>↙</button>
-      <button class="down-right diag" data-cmd="reverse_right" type="button" title="Reverse + Right" disabled>↘</button>
-      <button class="up" data-cmd="speed_up" type="button" disabled>▲ Forward</button>
-      <button class="left" data-cmd="turn_left" type="button" disabled>◀ Left</button>
-      <button class="stop" data-cmd="all_stop" type="button" disabled>STOP</button>
-      <button class="right" data-cmd="turn_right" type="button" disabled>Right ▶</button>
-      <button class="down" data-cmd="slow_down" type="button" disabled>▼ Reverse</button>
-      <button class="straight" data-cmd="straight" type="button" disabled>STRAIGHT</button>
+      <!-- Each button sends its own command, so telemetry can tell them apart.
+           ▲ / ▼ are the throttle in the selected gear (D or R); a corner
+           button steps both the throttle and the steering. -->
+      <button class="up-left diag" data-cmd="faster_left" type="button" title="Faster + Left (Shift+←)" disabled>+◀</button>
+      <button class="up-right diag" data-cmd="faster_right" type="button" title="Faster + Right (Shift+→)" disabled>▶+</button>
+      <button class="down-left diag" data-cmd="slower_left" type="button" title="Slower + Left (Option+←)" disabled>−◀</button>
+      <button class="down-right diag" data-cmd="slower_right" type="button" title="Slower + Right (Option+→)" disabled>▶−</button>
+      <button class="up" data-cmd="faster" type="button" title="↑" disabled>▲ Faster</button>
+      <button class="left" data-cmd="turn_left" type="button" title="←" disabled>◀ Left</button>
+      <button class="stop" data-cmd="all_stop" type="button" title="Enter" disabled>STOP</button>
+      <button class="right" data-cmd="turn_right" type="button" title="→" disabled>Right ▶</button>
+      <button class="down" data-cmd="slower" type="button" title="↓" disabled>▼ Slower</button>
+      <button class="straight" data-cmd="straight" type="button" title="Space" disabled>STRAIGHT</button>
+      <div class="gears" role="group" aria-label="Gear">
+        <button class="gear-btn drive" data-cmd="gear_drive" type="button" title="Drive (A); while reversing, slows to a stop first" disabled>D · Drive</button>
+        <button class="gear-btn reverse" data-cmd="gear_reverse" type="button" title="Reverse (Z); while going forward, slows to a stop first" disabled>R · Reverse</button>
+      </div>
     </div>
     <div class="side">
       <div class="row">
@@ -275,8 +290,9 @@
         <button id="trim-right" type="button" title="Move straight ahead right" disabled>▶</button>
       </div>
       <div id="msg"></div>
-      <div class="hint">Keys while in control: ↑ ↓ speed, ← → steer, Enter = stop, space = straight;
-        Shift+← → = forward diagonals, Option/Alt+← → (or Ctrl) = reverse diagonals.</div>
+      <div class="hint">Keys while in control: A = Drive, Z = Reverse (on the move: slows to a stop, then off at 1);
+        ↑ ↓ faster / slower, ← → steer, Enter = stop, space = straight;
+        Shift+← → = faster + steer, Option/Alt+← → (or Ctrl) = slower + steer.</div>
     </div>
   </section>
 
@@ -463,7 +479,8 @@
       [fmtFront(r), near ? "near" : ""],
       [known(r.speed_ms) ? `${signed(Math.round(r.speed_ms * 100))} cm/s` : "—"],
       [fmtSteer(r.steer_frac)],
-      [`speed ${signed(r.speed_level)} · steer ${signed(r.steer_level)}`],
+      [`${known(r.gear) ? (r.gear < 0 ? "R" : "D") + " " + Math.abs(r.speed_level)
+                         : "speed " + signed(r.speed_level)} · steer ${signed(r.steer_level)}`],
       [known(r.drive_a) ? `${r.drive_a.toFixed(2)} A` : "—", "opt"],
       [ev, "note"],
     ], /SAFETY_STOP|STALL/.test(r.event) ? "stop" : r.event ? "event" : "");
@@ -702,8 +719,8 @@
   const fmt = (v, unit, digits = 2) =>
     v === null || v === undefined ? "—" : `${Number(v).toFixed(digits)} ${unit}`;
 
-  const SPEED_CMDS = new Set(["speed_up", "slow_down", "forward_left", "forward_right",
-                              "reverse_left", "reverse_right"]);
+  // Commands that can set the car moving: refused while the sensor is down.
+  const SPEED_CMDS = new Set(["faster", "faster_left", "faster_right"]);
 
   function render() {
     const s = state;
@@ -730,6 +747,13 @@
     const sensorDown = !!(s && s.sensor && s.sensor.ok === false);
     document.querySelectorAll(".pad button").forEach((b) => {
       b.disabled = !controller || (sensorDown && SPEED_CMDS.has(b.dataset.cmd));
+    });
+    // The selected gear lights up; one being changed to on the move blinks.
+    const mg = s && s.manual;
+    document.querySelectorAll(".pad .gear-btn").forEach((b) => {
+      const g = b.classList.contains("drive") ? "D" : "R";
+      b.classList.toggle("on", !!mg && mg.gear === g);
+      b.classList.toggle("pending", !!mg && mg.gear_pending === g);
     });
 
     const lim = s ? s.limits : { speed_levels: 6, steer_levels: 2 };
@@ -804,20 +828,20 @@
 
   // While in control these keys act instead of their usual job, so Enter or
   // space on a focused button presses the shortcut, not the button.
-  const KEYS = { ArrowUp: "speed_up", ArrowDown: "slow_down",
+  const KEYS = { ArrowUp: "faster", ArrowDown: "slower",
                  ArrowLeft: "turn_left", ArrowRight: "turn_right",
-                 Enter: "all_stop", " ": "straight" };
-  // Diagonals: Shift + ← / → go forward-left / forward-right, Option (Alt) or
-  // Ctrl + ← / → reverse-left / reverse-right. (macOS keeps Ctrl + ← / → for
+                 Enter: "all_stop", " ": "straight", a: "gear_drive", z: "gear_reverse" };
+  // Diagonals: Shift + ← / → are faster + left / right, Option (Alt) or
+  // Ctrl + ← / → slower + left / right. (macOS keeps Ctrl + ← / → for
   // switching desktops unless that's turned off, hence Option as well.)
-  // Cmd combinations are left to the browser.
+  // Cmd combinations are left to the browser; A / Z work with Caps Lock on.
   function keyCommand(e) {
     if (e.metaKey) return null;
     const side = { ArrowLeft: "left", ArrowRight: "right" }[e.key];
-    if (side && e.shiftKey) return `forward_${side}`;
-    if (side && (e.altKey || e.ctrlKey)) return `reverse_${side}`;
+    if (side && e.shiftKey) return `faster_${side}`;
+    if (side && (e.altKey || e.ctrlKey)) return `slower_${side}`;
     if (e.shiftKey || e.altKey || e.ctrlKey) return null;
-    return KEYS[e.key] || null;
+    return KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key] || null;
   }
   document.addEventListener("keydown", (e) => {
     const cmd = keyCommand(e);

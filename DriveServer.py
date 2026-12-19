@@ -46,11 +46,17 @@ for their work to finish. Every endpoint replies 409 while the car is busy
 
 /ws/control messages, page -> server, as {"cmd": ...}:
     engage, release              take / hand back manual control
-    speed_up, slow_down          one speed level (-6 reverse .. 0 .. +6 forward)
+    gear_drive, gear_reverse     pick the gear: while moving, the driver slows
+                                 to a stop first and moves off at throttle 1;
+                                 any switch also straightens the wheels. Each
+                                 step is its own SLOWER / GEAR_x / STRAIGHT /
+                                 FASTER event (a press on the move isn't one)
+    faster, slower               one throttle step (0 .. 6) in the gear;
+                                 slower stops at 0, it never reverses
     turn_right, turn_left        one steering level (-2 left .. 0 .. +2 right)
-    forward_left, forward_right,
-    reverse_left, reverse_right  one speed and one steering level together
-    all_stop                     speed to 0
+    faster_left, faster_right,
+    slower_left, slower_right    one throttle and one steering step together
+    all_stop                     throttle to 0
     straight                     steering to 0
     ping                         heartbeat; manual driving stops without one
 Server -> page: {"type": "state", ...} (as GET /state, plus whether this page
@@ -131,17 +137,20 @@ SERVER_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.lo
 # /ws/control driving commands, one per button on the page's control pad: the
 # telemetry event each is logged as, and the ManualDriver methods it calls.
 PAD_COMMANDS = {
-    "speed_up":      ("FORWARD",       ("speed_up",)),
-    "slow_down":     ("REVERSE",       ("slow_down",)),
+    "gear_drive":    ("GEAR_D",        ("drive_gear",)),
+    "gear_reverse":  ("GEAR_R",        ("reverse_gear",)),
+    "faster":        ("FASTER",        ("faster",)),
+    "slower":        ("SLOWER",        ("slower",)),
     "turn_left":     ("LEFT",          ("turn_left",)),
     "turn_right":    ("RIGHT",         ("turn_right",)),
-    "forward_left":  ("FORWARD_LEFT",  ("speed_up", "turn_left")),
-    "forward_right": ("FORWARD_RIGHT", ("speed_up", "turn_right")),
-    "reverse_left":  ("REVERSE_LEFT",  ("slow_down", "turn_left")),
-    "reverse_right": ("REVERSE_RIGHT", ("slow_down", "turn_right")),
+    "faster_left":   ("FASTER_LEFT",   ("faster", "turn_left")),
+    "faster_right":  ("FASTER_RIGHT",  ("faster", "turn_right")),
+    "slower_left":   ("SLOWER_LEFT",   ("slower", "turn_left")),
+    "slower_right":  ("SLOWER_RIGHT",  ("slower", "turn_right")),
     "all_stop":      ("STOP",          ("all_stop",)),
     "straight":      ("STRAIGHT",      ("straighten",)),
 }
+
 
 INDEX_HTML = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "web", "index.html")
@@ -585,7 +594,8 @@ async def control_command(ws, cmd):
             return "The steering isn't homed; POST /recenter first."
         driver = ManualDriver(car["client"], car["char"],
                               on_safety_stop=log_safety_stop, on_stall=log_stall,
-                              on_tick=recorder.row, on_idle=log_idle_release)
+                              on_tick=recorder.row, on_idle=log_idle_release,
+                              on_auto_command=log_auto_command)
         manual.update(driver=driver, ws=ws,
                       task=asyncio.create_task(_run_manual(driver)))
         return None
@@ -598,16 +608,37 @@ async def control_command(ws, cmd):
     if not in_control:
         return "Take control first."
     driver.mark_active()                           # even a refused press counts
-    before = (driver.speed, driver.steer)
+    before = (driver.speed, driver.steer, driver.gear)
     event, methods = PAD_COMMANDS[cmd]
-    if ({"speed_up", "slow_down"} & set(methods)) and not car_control.sensor_ok():
+    if "faster" in methods and not car_control.sensor_ok():
         return SENSOR_BLOCKED                      # diagonals don't half-apply
     for method in methods:
-        getattr(driver, method)()                  # e.g. driver.speed_up()
-    telemetry.control(event, f"speed {_lvl(before[0])} -> {_lvl(driver.speed)}, "
-                             f"steer {_lvl(before[1])} -> {_lvl(driver.steer)}")
-    recorder.event(event)
+        getattr(driver, method)()                  # e.g. driver.faster()
+    # A gear press is only an action when it switches the gear there and then
+    # (stopped). On the move it starts the driver's own steps, each logged as
+    # it happens (log_auto_command), so the recording holds plain commands.
+    if event.startswith("GEAR") and driver.gear == before[2]:
+        return None
+    log_command(event, before, driver)
     return None
+
+
+def log_command(event, before, driver, note=""):
+    """Log a driving command as a CONTROL event and in the recording: what it
+    changed, from `before` = (speed, steer, gear)."""
+    detail = (f"speed {_lvl(before[0])} -> {_lvl(driver.speed)}, "
+              f"steer {_lvl(before[1])} -> {_lvl(driver.steer)}")
+    if driver.gear != before[2]:
+        detail += (f", gear {manual_control.gear_name(before[2])} -> "
+                   f"{manual_control.gear_name(driver.gear)}")
+    telemetry.control(event, detail + (f" ({note})" if note else ""))
+    recorder.event(event, note)
+
+
+def log_auto_command(event, before):
+    """A step the driver took by itself for a gear change on the move."""
+    if manual["driver"] is not None:
+        log_command(event, before, manual["driver"], note="auto: gear change")
 
 
 def log_safety_stop(reason, speed):
