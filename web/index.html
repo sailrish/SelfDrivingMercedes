@@ -155,7 +155,7 @@
                margin-top: 2px; }
   .tele {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
   }
   .tele .panel { padding: 10px 12px; }
@@ -164,6 +164,12 @@
   .tele dt { color: var(--muted); }
   .tele dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
   .tele dd.alert { color: var(--off); font-weight: 600; }
+  .tele dd { overflow-wrap: anywhere; }
+  .rec-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+             background: var(--off); margin-right: 5px; animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: .25; } }
+  @media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
+  #r-status.on { color: var(--off); font-weight: 600; }
   #msg { font-size: 13px; min-height: 18px; color: var(--muted); }
   #msg.error { color: var(--off); }
   .hint { font-size: 12px; color: var(--muted); }
@@ -192,11 +198,37 @@
   .logview .warn    { color: var(--warn); }
   .logview .error   { color: var(--error); }
   .logview .control { color: var(--log-control); }
+  /* The Data view: recorded sessions on top, the live rows below, each
+     scrolling on its own. */
+  .dataview { display: flex; flex-direction: column; gap: 10px; white-space: normal; }
+  .dataview[hidden] { display: none; }
+  .dataview .sessions { flex: 0 0 auto; max-height: 40%; overflow: auto; }
+  .dataview .live { flex: 1 1 auto; min-height: 0; overflow: auto; }
+  .dataview .head { display: flex; align-items: center; gap: 8px; color: var(--log-dim);
+                    margin-bottom: 4px; }
+  .dataview .head span { flex: 1; }
+  .dataview button, .dataview a.btn { font-size: 12px; padding: 1px 8px; background: transparent;
+                                      color: var(--log-text); border-color: #3a4250; }
+  .dataview a.btn { border: 1px solid #3a4250; border-radius: 6px; text-decoration: none; }
+  .dataview table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  .dataview th { text-align: left; color: var(--log-dim); font-weight: 600; padding: 2px 10px 2px 0;
+                 position: sticky; top: 0; background: var(--log-bg); white-space: nowrap; }
+  .dataview td { padding: 1px 10px 1px 0; white-space: nowrap; vertical-align: top; }
+  .dataview td.note, .dataview th.note { white-space: normal; min-width: 12em; width: 100%; }
+  .dataview tr.event td { color: var(--log-control); }
+  .dataview tr.stop td { color: var(--warn); }
+  .dataview tr.mark td { color: var(--log-dim); font-style: italic; }
+  .dataview td.near { color: var(--error); font-weight: 600; }
+  .dataview .empty { color: var(--log-dim); }
+  .dataview .acts { display: flex; gap: 6px; }
   @media (max-width: 760px) {
     .control { grid-template-columns: 1fr; justify-items: center; }
     .side { width: 100%; }
+    .tele { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .tele .rec { grid-column: 1 / -1; }
   }
   @media (max-width: 480px) {
+    .dataview .opt { display: none; }
     .dials { grid-template-columns: 1fr; }
     .dial svg { max-width: 240px; }
   }
@@ -266,17 +298,38 @@
       <dt>Distance</dt><dd id="t-mm">—</dd>
       <dt>Stops at</dt><dd id="t-trigger">—</dd>
     </dl></div>
+    <div class="panel rec"><h2>Recording</h2><dl>
+      <dt>Status</dt><dd id="r-status">—</dd>
+      <dt>File</dt><dd id="r-file">—</dd>
+      <dt>Length</dt><dd id="r-len">—</dd>
+      <dt>Rows</dt><dd id="r-rows">—</dd>
+    </dl></div>
   </section>
 
   <div class="logbar">
     <div class="seg" role="tablist">
       <button id="show-log" type="button" role="tab" data-view="log">Server log</button>
       <button id="show-telemetry" type="button" role="tab" data-view="telemetry">Telemetry</button>
+      <button id="show-data" type="button" role="tab" data-view="data">Data</button>
     </div>
     <button id="clear" type="button">Clear</button>
   </div>
   <pre id="log" class="logview" aria-live="polite"></pre>
   <pre id="telemetry" class="logview" aria-live="polite" hidden></pre>
+  <div id="data" class="logview dataview" hidden>
+    <div class="sessions">
+      <div class="head"><span>Recorded sessions (data/*.csv, one per Take control)</span>
+        <button id="refresh-sessions" type="button">Refresh</button></div>
+      <table><thead><tr><th>Session</th><th>Length</th><th class="opt">Rows</th><th class="opt">Size</th><th></th></tr></thead>
+        <tbody id="sessions"></tbody></table>
+    </div>
+    <div class="live" id="live">
+      <div class="head"><span>Live rows (4 a second, plus every event)</span></div>
+      <table><thead><tr><th>Time</th><th>Front</th><th>Speed</th><th>Steering</th>
+        <th>Command</th><th class="opt">Drive</th><th class="note">Event</th></tr></thead>
+        <tbody id="rows"></tbody></table>
+    </div>
+  </div>
 </main>
 <script>
   const $ = (id) => document.getElementById(id);
@@ -315,18 +368,23 @@
       b.setAttribute("aria-selected", on);
       $(b.dataset.view).hidden = !on;
     }
-    $(name).scrollTop = $(name).scrollHeight;
+    if (name === "data") {
+      $("live").scrollTop = $("live").scrollHeight;
+      loadSessions();
+    } else {
+      $(name).scrollTop = $(name).scrollHeight;
+    }
     try { localStorage.setItem("logView", name); } catch (e) {}
   }
   let savedView = null;
   try { savedView = localStorage.getItem("logView"); } catch (e) {}
-  showView(savedView === "telemetry" ? "telemetry" : "log");
   document.querySelectorAll(".seg button").forEach((b) => {
     b.onclick = () => showView(b.dataset.view);
   });
   $("clear").onclick = () => {
     const visible = document.querySelector(".logview:not([hidden])");
-    visible.textContent = "";
+    if (visible.id === "data") $("rows").textContent = "";
+    else visible.textContent = "";
   };
 
   // Open a WebSocket and reopen it with backoff whenever it closes.
@@ -357,6 +415,141 @@
     message: (line) => append($("telemetry"), line, classifyTelemetry),
     close: () => {},
   });
+
+  // ---- recorded data (/ws/data and /data) ---------------------------------
+  const MAX_ROWS = 600;     // live rows kept in the Data view
+  const known = (v) => v !== null && v !== undefined && v !== "";
+  const OUT_OF_RANGE_MM = 8190;
+
+  const signed = (n) => (n > 0 ? "+" : n < 0 ? "−" : "") + Math.abs(n);
+  function fmtFront(r) {
+    if (!known(r.sensor_mm)) return "—";
+    return r.sensor_mm >= OUT_OF_RANGE_MM ? "clear" : `${r.sensor_mm} mm`;
+  }
+  function fmtSteer(frac) {
+    if (!known(frac)) return "—";
+    const pct = Math.round(frac * 100);
+    return Math.abs(pct) < 3 ? "straight" : `${Math.abs(pct)}% ${pct > 0 ? "R" : "L"}`;
+  }
+  function cell(tr, text, cls) {
+    const td = document.createElement("td");
+    td.textContent = text;
+    if (cls) td.className = cls;
+    tr.appendChild(td);
+  }
+  function addRow(cells, cls) {
+    const live = $("live");
+    const atBottom = live.scrollHeight - live.scrollTop - live.clientHeight < 40;
+    const tr = document.createElement("tr");
+    if (cls) tr.className = cls;
+    cells.forEach(([text, c]) => cell(tr, text, c));
+    $("rows").appendChild(tr);
+    while ($("rows").childElementCount > MAX_ROWS) $("rows").firstElementChild.remove();
+    if (atBottom) live.scrollTop = live.scrollHeight;
+  }
+  function showDataRow(r) {
+    const near = known(r.sensor_mm) && r.sensor_mm <= r.stop_mm && r.speed_level > 0;
+    const ev = r.event ? r.event.replaceAll("|", " · ") + (r.note ? ` — ${r.note}` : "") : "";
+    addRow([
+      [r.timestamp.slice(11, 21)],
+      [fmtFront(r), near ? "near" : ""],
+      [known(r.speed_ms) ? `${signed(Math.round(r.speed_ms * 100))} cm/s` : "—"],
+      [fmtSteer(r.steer_frac)],
+      [`speed ${signed(r.speed_level)} · steer ${signed(r.steer_level)}`],
+      [known(r.drive_a) ? `${r.drive_a.toFixed(2)} A` : "—", "opt"],
+      [ev, "note"],
+    ], /SAFETY_STOP|STALL/.test(r.event) ? "stop" : r.event ? "event" : "");
+  }
+  function showMark(text) {
+    addRow([[text]], "mark");
+    $("rows").lastElementChild.firstChild.colSpan = 7;
+  }
+
+  let sessionsTimer = null;
+  keepOpen("/ws/data", {
+    open: () => { $("rows").textContent = ""; },
+    message: (data) => {
+      const m = JSON.parse(data);
+      if (m.type === "row") showDataRow(m);
+      else if (m.type === "start") showMark(`● recording ${m.file}`);
+      else if (m.type === "stop") showMark(`■ saved ${m.file} (${m.rows} rows)`);
+      if (m.type !== "row") {          // a session opened or closed
+        clearTimeout(sessionsTimer);
+        sessionsTimer = setTimeout(loadSessions, 300);
+      }
+    },
+    close: () => {},
+  });
+
+  const fmtLen = (s) => !known(s) ? "—"
+    : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  const fmtSize = (b) => b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`;
+  // drive_2026-12-19_10-30-05.csv -> Dec 19, 10:30:05 (the year is in the tooltip)
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const fmtSession = (f) => {
+    const m = /^drive_\d{4}-(\d\d)-(\d\d)_(\d\d)-(\d\d)-(\d\d)(_\d+)?\.csv$/.exec(f);
+    return m ? `${MONTHS[m[1] - 1]} ${+m[2]}, ${m[3]}:${m[4]}:${m[5]}${m[6] || ""}` : f;
+  };
+
+  async function loadSessions() {
+    let list;
+    try {
+      const r = await fetch("/data");
+      list = (await r.json()).sessions;
+    } catch (e) {
+      return;                          // server unreachable; try again later
+    }
+    const body = $("sessions");
+    body.textContent = "";
+    if (!list.length) {
+      const tr = document.createElement("tr");
+      cell(tr, "None yet — take control to start recording.", "empty");
+      tr.firstChild.colSpan = 5;
+      body.appendChild(tr);
+      return;
+    }
+    for (const s of list) {
+      const tr = document.createElement("tr");
+      cell(tr, fmtSession(s.file));
+      tr.lastChild.title = s.file;
+      cell(tr, fmtLen(s.duration_s));
+      cell(tr, s.rows.toLocaleString(), "opt");
+      cell(tr, fmtSize(s.bytes), "opt");
+      const td = document.createElement("td");
+      const acts = document.createElement("div");
+      acts.className = "acts";
+      if (s.recording) {
+        acts.textContent = "● recording";
+      } else {
+        const a = document.createElement("a");
+        a.className = "btn";
+        a.href = `/data/${encodeURIComponent(s.file)}`;
+        a.download = s.file;
+        a.textContent = "Download";
+        const del = document.createElement("button");
+        del.type = "button";
+        del.textContent = "Discard";
+        del.onclick = () => discard(s.file);
+        acts.append(a, del);
+      }
+      td.appendChild(acts);
+      tr.appendChild(td);
+      body.appendChild(tr);
+    }
+  }
+  async function discard(file) {
+    if (!confirm(`Discard ${file}? This deletes it from the Pi.`)) return;
+    try {
+      const r = await fetch(`/data/${encodeURIComponent(file)}`, { method: "DELETE" });
+      const reply = await r.json().catch(() => ({}));
+      if (r.ok) showMsg(`Discarded ${file}`, false);
+      else showMsg(`Discard: ${reply.detail || r.statusText}`, true);
+    } catch (e) {
+      showMsg(`Discard: ${e}`, true);
+    }
+    loadSessions();
+  }
+  $("refresh-sessions").onclick = loadSessions;
 
   // ---- control and state (/ws/control) ------------------------------------
   let control = null;      // the open control socket, if any
@@ -468,7 +661,6 @@
 
   function renderDials(s, m, lim) {
     const d = s && s.connected ? s.drive : {}, st = s && s.connected ? s.steer : {};
-    const known = (v) => v !== null && v !== undefined;
 
     setNeedle(speedDial.actual, known(d.speed_ms) ? speedDeg(d.speed_ms) : null);
     setNeedle(speedDial.target, m ? speedDeg(m.target_speed_ms) : null);
@@ -526,8 +718,21 @@
     $("t-mm").textContent = !s ? "—" : !se.present ? "no sensor" : fmt(se.mm, "mm", 0);
     $("t-mm").classList.toggle("alert", !!se.blocked);
     $("t-trigger").textContent = s ? `≤ ${se.trigger_mm} mm` : "—";
+
+    const rec = s ? s.recording : null;
+    $("r-status").classList.toggle("on", !!rec);
+    if (rec) {
+      $("r-status").innerHTML = '<span class="rec-dot"></span>REC';
+    } else {
+      $("r-status").textContent = s ? "idle" : "—";
+    }
+    $("r-file").textContent = rec ? rec.file : s ? "starts with Take control" : "—";
+    $("r-len").textContent = rec ? fmtLen(rec.elapsed_s) : "—";
+    $("r-rows").textContent = rec
+      ? `${rec.rows.toLocaleString()}${known(rec.rate_hz) ? ` · ${rec.rate_hz.toFixed(1)}/s` : ""}` : "—";
   }
   render();
+  showView(["telemetry", "data"].includes(savedView) ? savedView : "log");
 
   document.querySelectorAll(".pad button").forEach((b) => {
     b.onclick = () => send(b.dataset.cmd);
