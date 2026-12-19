@@ -78,13 +78,15 @@ SENSOR event in telemetry.log and SENSOR_DOWN / SENSOR_OK in the recording.
 
 Manual control is released on its own once the car has sat stopped, with no
 driving command, for manual_control.IDLE_RELEASE_S (which also ends the
-recording).
+recording). server.log and telemetry.log are rotated past LOG_MAX_BYTES
+(copied to .1, .2, .3 and emptied in place).
 """
 
 import argparse
 import asyncio
 import json
 import os
+import shutil
 import sys
 import time
 from collections import deque
@@ -101,6 +103,7 @@ import manual_control
 from car_control import MISSION_TIME
 from manual_control import ManualDriver
 from recorder import Recorder, list_sessions, session_path
+import telemetry as telemetry_module
 from telemetry import Telemetry, stall_detail
 
 # The one BuWizz connection, and whether the steering has been homed on it.
@@ -121,6 +124,10 @@ STATE_PERIOD = 0.1      # seconds between state pushes on /ws/control
 SENSOR_POLL_S = 0.05    # the sensor watchdog polls the front sensor this often
 SENSOR_REINIT_S = 2.0   # and while it's down, sets it up again this often
 SENSOR_BLOCKED = "Front sensor down: driving is blocked until it recovers."
+LOG_MAX_BYTES = 10 * 1024 * 1024   # rotate a log once it's this big
+LOG_KEEP = 3                       # rotated copies kept: .1 (newest) .. .3
+LOG_CHECK_S = 60                   # how often to check the logs' sizes
+SERVER_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.log")
 # /ws/control driving commands, one per button on the page's control pad: the
 # telemetry event each is logged as, and the ManualDriver methods it calls.
 PAD_COMMANDS = {
@@ -235,6 +242,41 @@ def check_ready():
     reason = not_ready_reason()
     if reason:
         raise HTTPException(status_code=409, detail=reason)
+
+
+def rotate_log(path):
+    """If the log at `path` has grown past LOG_MAX_BYTES, shift its rotated
+    copies up (.1 -> .2 ...), copy it to .1 and empty it in place. Both logs
+    are opened for appending, so their writers simply carry on at the new
+    end; a line written during the copy can be lost. Returns the size it
+    rotated at, or None. Blocking (run it in a worker thread); doesn't print."""
+    try:
+        size = os.path.getsize(path)
+    except FileNotFoundError:
+        return None
+    if size < LOG_MAX_BYTES:
+        return None
+    for i in range(LOG_KEEP - 1, 0, -1):
+        if os.path.exists(f"{path}.{i}"):
+            os.replace(f"{path}.{i}", f"{path}.{i + 1}")
+    shutil.copyfile(path, f"{path}.1")
+    os.truncate(path, 0)
+    return size
+
+
+async def rotate_logs():
+    """Check the logs' sizes every LOG_CHECK_S and rotate any that are big."""
+    while True:
+        await asyncio.sleep(LOG_CHECK_S)
+        for path in (SERVER_LOG, telemetry_module.LOG_FILE):
+            try:
+                size = await asyncio.to_thread(rotate_log, path)
+            except OSError as e:
+                print(f"  [!] rotating {os.path.basename(path)}: {e!r}")
+                continue
+            if size is not None:
+                print(f"Rotated {os.path.basename(path)} at {size / 1e6:.1f} MB "
+                      f"(kept as {os.path.basename(path)}.1)")
 
 
 async def sensor_watchdog():
@@ -402,11 +444,13 @@ async def lifespan(_app):
     monitor_task = asyncio.create_task(
         telemetry.monitor(telemetry_active, lambda: not manual_active()))
     watchdog_task = asyncio.create_task(sensor_watchdog())
+    rotate_task = asyncio.create_task(rotate_logs())
     yield
     # Shutdown: stop any mission (drive_session stops the motors) and disconnect.
     keepalive_task.cancel()
     monitor_task.cancel()
     watchdog_task.cancel()
+    rotate_task.cancel()
     await release_manual()
     if mission_task is not None and not mission_task.done():
         mission_task.cancel()
